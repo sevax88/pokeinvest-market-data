@@ -184,3 +184,66 @@ class JapaneseDailyTest(unittest.TestCase):
                 write_bundle(path, files)
             self.assertEqual('existing', (path / 'notes.md').read_text())
             self.assertEqual(files, previous_bundle(None, path, self.now, True))
+
+    def test_structured_print_run_on_standard_label_prevents_unqualified_generic_price(self):
+        from japanese_quotes import NoQuotes, market_finish
+        for slug, name, number, gid, pid in [('pokemon-vs', "Falkner's Pidgeot", '001/141', 24017, 12345),
+                                             ('red-collection', 'Dwebble','001/066', 23819, 600928)]:
+            with self.subTest(slug=slug):
+                gid_name = 'Pokémon VS' if slug == 'pokemon-vs' else 'Red Collection'
+                archive = dict(self.a, id='japanese/'+slug, englishName=gid_name, printedCode=None)
+                archive['cards']=[dict(CARD, id='001',set=archive['id'],englishName=name, number={'printed':number},
+                    defaultVariant='first-edition-non-holo',variants=[{'id':'first-edition-non-holo','name':'Standard',
+                        'role':'standard','finish':'non_holo','edition':'first_edition','editionMark':'first_edition'}])]
+                group = dict(GROUP, groupId=gid, name=gid_name, abbreviation='')
+                product = dict(PRODUCT, groupId=gid, productId=pid, name=name,
+                               extendedData=[{'name':'Number','value':number}])
+                generic = dict(PRICE, productId=pid,subTypeName='Normal',marketPrice=1)
+                with self.assertRaises(NoQuotes):
+                    make_snapshot(archive,group,[product],[generic],DATE,DATE)
+                if slug=='red-collection':
+                    first = dict(PRICE,productId=pid,subTypeName='1st Edition',marketPrice=4.25)
+                    row = make_snapshot(archive,group,[product],[generic,first],DATE,DATE)['prices'][0]
+                    self.assertEqual(('1st Edition',4.25,600928),(row['finish'],row['usd'],row['productId']))
+        self.assertEqual('Unlimited Holofoil',market_finish({'name':'Standard','finish':'holo','printRun':'unlimited'}))
+        for extra in [{'edition':'no_rarity'}, {'editionMark':'gold'}, {'printRun':{}},
+                      {'edition':'first_edition','printRun':'unlimited'}, {'name':'Unlimited','editionMark':'first_edition'},
+                      {'stamp':'30th_anniversary_stamp'}, {'material':'jumbo'}, {'eReaderStrip':'holo_bars'}]:
+            self.assertIsNone(market_finish({'name':'Standard','finish':'holo',**extra}))
+
+    def test_published_index_is_authoritative_even_after_interrupted_first_deployment(self):
+        from japanese_quotes import previous_bundle, write_bundle, PREVIOUS
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        files=self.generate()
+        with TemporaryDirectory() as root:
+            cache=Path(root)/'japanese'
+            write_bundle(cache,files)
+            def unpublished(url, limit, missing_ok=False):
+                self.assertEqual(PREVIOUS,url)
+                if missing_ok:
+                    return None
+                raise FeedError('HTTP 404')
+            self.assertIsNone(previous_bundle(PREVIOUS,cache,self.now,False,unpublished))
+            with self.assertRaises(FeedError):
+                previous_bundle(PREVIOUS,cache,self.now,True,unpublished)
+
+    def test_explicit_mapping_rebuild_reidentifies_same_source_build(self):
+        from japanese_quotes import generate, json_loads, encode
+        previous=self.generate()
+        self.sources['/tcgplayer/85/24499/prices'].body = encode({'success':True,'errors':[],'results':[dict(PRICE,marketPrice=9)]})
+        self.assertEqual(previous,self.generate(previous))
+        updated=generate(self,{None:self.index,'mega-dream-ex':self.a}.__getitem__,self.now,previous,rebuild_same_build=True)
+        self.assertEqual(9,json_loads(updated['mega-dream-ex.json'])['prices'][0]['usd'])
+        self.assertEqual(json_loads(previous['index.json'])['sourceBuildAt'], json_loads(updated['index.json'])['sourceBuildAt'])
+
+    def test_delta_species_suffix_preserves_number_and_does_not_collapse_into_plain_card(self):
+        from japanese_quotes import NoQuotes
+        self.a['cards'][0]['englishName']='Pikachu δ'
+        product=dict(PRODUCT,name='Pikachu (Delta Species) - 227/193')
+        plain=dict(PRODUCT,productId=1234,name='Pikachu - 227/193')
+        snapshot=make_snapshot(self.a,GROUP,[product,plain],[PRICE,dict(PRICE,productId=1234,marketPrice=99)],DATE,DATE)
+        self.assertEqual('Pikachu δ',snapshot['prices'][0]['name'])
+        self.assertEqual(665899,snapshot['prices'][0]['productId'])
+        with self.assertRaises(NoQuotes):
+            make_snapshot(self.a,GROUP,[plain],[dict(PRICE,productId=1234)],DATE,DATE)

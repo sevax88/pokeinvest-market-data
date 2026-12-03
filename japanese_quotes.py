@@ -81,16 +81,32 @@ def number_key(number):
 
 
 def market_finish(variant):
-    finish = variant.get('finish')
-    edition = variant.get('name')
-    if edition in ('1st Edition', 'Unlimited'):
-        if finish == 'non_holo':
-            return edition
-        if finish == 'holo':
-            return edition + ' Holofoil'
+    if any(variant.get(field) is not None for field in ('stamp', 'material', 'eReaderStrip')):
         return None
-    # Stamp, silhouette, no-rarity, and error variants have their own markets.
-    return FINISHES.get(finish) if edition in (None, 'Standard') else None
+    finish, name = variant.get('finish'), variant.get('name')
+    labels = {'1st Edition': 'first_edition', 'Unlimited': 'unlimited'}
+    if name not in (None, 'Standard', *labels):
+        return None
+    edition = labels.get(name)
+    for field in ('edition', 'printRun', 'editionMark'):
+        value = variant.get(field)
+        if value is None:
+            continue
+        if value not in ('first_edition', 'unlimited') or edition is not None and value != edition:
+            return None
+        edition = value
+    if edition:
+        label = '1st Edition' if edition == 'first_edition' else 'Unlimited'
+        return {'non_holo': label, 'holo': label + ' Holofoil'}.get(finish)
+    return FINISHES.get(finish)
+
+
+def print_name_key(name):
+    # CardCorpus writes the printed Delta Species symbol while TCGplayer spells the same suffix out.
+    value = key(name)
+    if value.endswith(' (delta species)'):
+        return value.removesuffix(' (delta species)') + ' δ'
+    return value
 
 
 def make_snapshot(archive, group, products, prices, published, build):
@@ -114,7 +130,7 @@ def make_snapshot(archive, group, products, prices, published, build):
         title, sep, suffix = name.rpartition(' - ')
         if sep and number_key(suffix) == number_key(number):
             name = title
-        names[(number_key(number), key(name))].append(product['productId'])
+        names[(number_key(number), print_name_key(name))].append(product['productId'])
     quotes = defaultdict(list)
     for price in prices:
         quotes[(price.get('productId'), price.get('subTypeName'))].append(price.get('marketPrice'))
@@ -125,7 +141,7 @@ def make_snapshot(archive, group, products, prices, published, build):
         defaults = [v for v in card.get('variants', []) if v.get('id') == card.get('defaultVariant') and v.get('role') == 'standard']
         finish = market_finish(defaults[0]) if len(defaults) == 1 else None
         number = (card.get('number') or {}).get('printed') or ''
-        ids = names[(number_key(number), key(card['englishName']))]
+        ids = names[(number_key(number), print_name_key(card['englishName']))]
         if not finish or len(ids) != 1:
             continue
         values = quotes[(ids[0], finish)]
@@ -216,7 +232,7 @@ def previous_bundle(url, cache, now, restore=False, get=fetch):
     if url:
         if url != PREVIOUS:
             raise FeedError('Expected the dedicated Firebase Japanese index URL')
-        raw = get(url, MAX_INDEX_BYTES, missing_ok=not restore and not local.exists())
+        raw = get(url, MAX_INDEX_BYTES, missing_ok=not restore)
     else:
         if local.is_symlink() or local.is_file() and local.stat().st_size > MAX_INDEX_BYTES:
             raise FeedError('Invalid previous Japanese cache index')
@@ -296,7 +312,7 @@ def match_sets(index, groups, now):
     return len(released), matches
 
 
-def generate(client, load_archive, now, previous=None):
+def generate(client, load_archive, now, previous=None, rebuild_same_build=False):
     def build_date():
         return instant(client.get('/last-updated.txt').body.decode().strip())
     build = build_date()
@@ -307,7 +323,7 @@ def generate(client, load_archive, now, previous=None):
         prior_build = instant(prior['sourceBuildAt'])
         if build < prior_build:
             raise FeedError('Japanese source build regressed')
-        if build == prior_build:
+        if build == prior_build and not rebuild_same_build:
             return previous
     index = load_archive(None)
     catalog_count, matched = match_sets(index, collection(client.get('/tcgplayer/85/groups').body), now)
@@ -327,7 +343,7 @@ def generate(client, load_archive, now, previous=None):
             raise FeedError(f'Japanese publication date regressed for {slug}')
         if not published:
             # Retain the actual previous source date; never date old prices with the current day.
-            if descriptor:
+            if descriptor and not rebuild_same_build:
                 files[slug + '.json'] = previous[slug + '.json']
                 descriptors.append(descriptor)
             continue
@@ -361,7 +377,7 @@ def generate(client, load_archive, now, previous=None):
     return files
 
 
-def sync_all(output, cache, previous_url=None, restore=False):
+def sync_all(output, cache, previous_url=None, restore=False, rebuild_same_build=False):
     now = datetime.now(UTC)
     previous = previous_bundle(previous_url, cache, now, restore)
     if restore:
@@ -370,7 +386,7 @@ def sync_all(output, cache, previous_url=None, restore=False):
         def load(slug):
             path = ARCHIVE + (('/' + slug) if slug else '') + '.json'
             return json_loads(fetch(path, 8 * 1024 * 1024))
-        files = generate(HttpClient(), load, now, previous)
+        files = generate(HttpClient(), load, now, previous, rebuild_same_build)
     write_bundle(output, files)
     write_bundle(cache, files)
     index = json_loads(files['index.json'])
@@ -386,13 +402,16 @@ if __name__ == '__main__':
     parser.add_argument('--output-dir', type=Path, default=Path('public/japanese-prices'))
     parser.add_argument('--state-dir', type=Path, default=Path('.state/japanese'))
     parser.add_argument('--previous-index-url')
+    parser.add_argument('--rebuild-same-build', action='store_true', help='Recompute a published snapshot after a change in printing identification rules')
     parser.add_argument('slug', nargs='?', help='Single expansion for an offline app asset')
     parser.add_argument('asset_dir', type=Path, nargs='?')
     args = parser.parse_args()
+    if args.rebuild_same_build and not args.all:
+        parser.error('--rebuild-same-build requires --all')
     if args.all or args.restore_previous:
         if args.slug or args.asset_dir:
             parser.error('Do not combine bulk and single-expansion modes')
-        sync_all(args.output_dir, args.state_dir, args.previous_index_url, args.restore_previous)
+        sync_all(args.output_dir, args.state_dir, args.previous_index_url, args.restore_previous, args.rebuild_same_build)
     elif args.slug and args.asset_dir:
         sync(args.slug, args.asset_dir)
     else:
