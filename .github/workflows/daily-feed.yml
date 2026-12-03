@@ -22,7 +22,7 @@ jobs:
   update-and-publish:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     environment: production-feed
     permissions:
       contents: read
@@ -64,6 +64,13 @@ jobs:
           args=()
           if [[ "$BOOTSTRAP_HISTORY" == "true" ]]; then args+=(--bootstrap-history); fi
           python3 history_feed.py --previous-history-url "https://${FIREBASE_SITE}.web.app/history/index.json" "${args[@]}"
+      - name: Synchronize exact Japanese printings for every matchable expansion
+        id: japanese
+        continue-on-error: true
+        run: python3 japanese_quotes.py --all --output-dir public/japanese-prices --state-dir .state/japanese --previous-index-url "https://${FIREBASE_SITE}.web.app/japanese-prices/index.json"
+      - name: Preserve the previously published Japanese prices if the source failed
+        if: success() && steps.japanese.outcome == 'failure'
+        run: python3 japanese_quotes.py --restore-previous --output-dir public/japanese-prices --state-dir .state/japanese --previous-index-url "https://${FIREBASE_SITE}.web.app/japanese-prices/index.json"
       - name: Preserve the last good feed and attempted-build marker
         if: always() && hashFiles('.state/state.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -87,10 +94,13 @@ jobs:
         if: success() && steps.sync.outputs.ready == 'true' && steps.history.outcome == 'success'
         env:
           FIREBASE_ACCESS_TOKEN: ${{ steps.firebase_auth.outputs.access_token }}
-        run: python3 deploy_hosting.py
+        run: python3 deploy_hosting.py --require-japanese
       - name: Verify the published feed
         if: success() && steps.sync.outputs.ready == 'true' && steps.history.outcome == 'success'
         run: python3 verify_public_feed.py "https://${FIREBASE_SITE}.web.app/feed.json" --expected-file public/feed.json
+      - name: Verify the public Japanese index and a rotating sample of exact expansion files
+        if: success() && steps.sync.outputs.ready == 'true' && steps.history.outcome == 'success'
+        run: python3 verify_japanese_feed.py --expected-dir public/japanese-prices
       - name: Record summary
         if: success() && steps.sync.outputs.ready == 'true' && steps.history.outcome == 'success'
         run: |
@@ -103,4 +113,11 @@ jobs:
               output.write('Dates describe source files, not the last sale or individual price update.\n')
               history = json.loads(Path('.state/history-report.json').read_text())
               output.write(f"Daily history: {history['shards']} durable shards, {history['historyBytes']} bytes; observed at {history['observedAt']}.\n")
+              japanese = json.loads(Path('public/japanese-prices/index.json').read_text())
+              output.write(f"Japanese standard printings: {japanese['priceCount']} prices across {len(japanese['sets'])} expansions; source build {japanese['sourceBuildAt']}.\n")
           PY
+      - name: Surface a failed Japanese refresh even after preserving its last release
+        if: success() && steps.japanese.outcome == 'failure'
+        run: |
+          echo "::error::Japanese prices were preserved at their original dates. The daily refresh failed."
+          exit 1

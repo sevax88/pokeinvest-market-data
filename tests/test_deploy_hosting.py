@@ -112,6 +112,26 @@ class HostingDeploymentTests(unittest.TestCase):
         self.assertEqual(fake.calls[-2][0].full_url, hosting.API + VERSION + '?updateMask=status')
         self.assertNotIn(TOKEN, json.dumps(report))
 
+    def test_japanese_assets_and_english_feed_are_in_one_release(self):
+        from test_japanese_bundle import sample_bundle
+        folder = self.public / 'japanese-prices'
+        index, _ = sample_bundle(folder)
+        self.write_feed({**FEED, 'sourceBuildAt': '2026-12-02T20:05:44Z', 'generatedAt': '2026-12-03T15:00:00Z',
+                         'prices': [{**FEED['prices'][0], 'sourcePublishedAt': '2026-12-02T20:03:00Z'}]})
+        fake = FakeHosting()
+        clock = lambda: instant('2026-12-03T15:00:00Z')
+        report = hosting.deploy(self.public, environ=ENV, opener=fake, clock=clock)
+        self.assertEqual(report['japaneseSets'], len(index['sets']))
+        self.assertEqual(report['japanesePrices'], index['priceCount'])
+        self.assertEqual(set(report['files']), {'/index.html', '/feed.json', '/japanese-prices/index.json',
+                                               '/japanese-prices/mega-dream-ex.json'})
+        self.assertEqual(fake.stage_calls[-1], 'release')
+        (folder / 'mega-dream-ex.json').unlink()
+        failed = FakeHosting()
+        with self.assertRaises(hosting.DeploymentError):
+            hosting.deploy(self.public, environ=ENV, opener=failed, clock=clock)
+        self.assertFalse(failed.calls)
+
     def test_cached_content_does_not_upload_and_missing_repeated_field_means_empty(self):
         fake = FakeHosting({'populate': {'uploadUrl': UPLOAD}}, cached=True)
         report = self.deploy(fake)

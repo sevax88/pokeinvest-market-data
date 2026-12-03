@@ -122,7 +122,7 @@ class HttpClient:
         self.requests = 0
 
     def get(self, path: str, cache: dict | None = None) -> Response:
-        if not re.fullmatch(r'/last-updated\.txt|/tcgplayer/3/groups|/tcgplayer/3/[1-9][0-9]*/(?:prices|products)', path):
+        if not re.fullmatch(r'/last-updated\.txt|/tcgplayer/(?:3|85)/(?:groups|[1-9][0-9]*/(?:prices|products))', path):
             raise FeedError('Unexpected TCGCSV endpoint')
         if self.requests >= MAX_REQUESTS:
             raise FeedError('Request budget exceeded; no publication')
