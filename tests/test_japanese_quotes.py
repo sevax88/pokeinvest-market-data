@@ -187,18 +187,20 @@ class JapaneseDailyTest(unittest.TestCase):
 
     def test_structured_print_run_on_standard_label_prevents_unqualified_generic_price(self):
         from japanese_quotes import NoQuotes, market_finish
-        for slug, name, number, gid, pid in [('pokemon-vs', "Falkner's Pidgeot", '001/141', 24017, 12345),
-                                             ('red-collection', 'Dwebble','001/066', 23819, 600928)]:
+        for slug, name, number, gid, pid in [('pokemon-vs', "Whitney's Clefable", '014/141', 24180, 615324),
+                                             ('red-collection', 'Dwebble','001/066', 23895, 600928)]:
             with self.subTest(slug=slug):
                 gid_name = 'Pokémon VS' if slug == 'pokemon-vs' else 'Red Collection'
-                archive = dict(self.a, id='japanese/'+slug, englishName=gid_name, printedCode=None)
-                archive['cards']=[dict(CARD, id='001',set=archive['id'],englishName=name, number={'printed':number},
+                archive = dict(self.a, id='japanese/'+slug, englishName=gid_name, printedCode='BW2' if slug=='red-collection' else None,
+                               code='BW2' if slug=='red-collection' else 'VS')
+                archive['cards']=[dict(CARD, id=number.split('/')[0],set=archive['id'],englishName=name, number={'printed':number},
                     defaultVariant='first-edition-non-holo',variants=[{'id':'first-edition-non-holo','name':'Standard',
                         'role':'standard','finish':'non_holo','edition':'first_edition','editionMark':'first_edition'}])]
-                group = dict(GROUP, groupId=gid, name=gid_name, abbreviation='')
+                group = dict(GROUP, groupId=gid, name='BW2: Red Collection' if slug=='red-collection' else 'Pokemon VS',
+                             abbreviation='BW2' if slug=='red-collection' else '')
                 product = dict(PRODUCT, groupId=gid, productId=pid, name=name,
                                extendedData=[{'name':'Number','value':number}])
-                generic = dict(PRICE, productId=pid,subTypeName='Normal',marketPrice=1)
+                generic = dict(PRICE, productId=pid,subTypeName='Normal',marketPrice=34.08)
                 with self.assertRaises(NoQuotes):
                     make_snapshot(archive,group,[product],[generic],DATE,DATE)
                 if slug=='red-collection':
